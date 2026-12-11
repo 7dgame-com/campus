@@ -71,31 +71,36 @@ async function resolveResourceMetadata(
   handler: FileHandler,
   options: EnsureMainFileOptions,
 ): Promise<{ info?: string; image?: MainUploadedFile }> {
-  if (directory === 'picture' && file.type.startsWith('image/')) {
+  if (directory === 'picture') {
     const size = await getImageSize(file)
     return size.x > 0 && size.y > 0 ? { info: JSON.stringify({ size }) } : {}
   }
 
-  if (directory === 'video' && file.type.startsWith('video/')) {
+  if (directory === 'video') {
     const videoInfo = await getVideoInfo(file)
-    return videoInfo.size.x > 0 ? { info: JSON.stringify(videoInfo) } : {}
+    const { size, length } = videoInfo
+    if (size.x <= 0 || size.y <= 0 || !Number.isFinite(length) || length <= 0) return {}
+    return { info: JSON.stringify(videoInfo) }
   }
 
-  if (directory === 'audio' && file.type.startsWith('audio/')) {
+  if (directory === 'audio') {
     const audioInfo = await getAudioInfo(file)
-    if (audioInfo.length <= 0) return {}
+    if (!Number.isFinite(audioInfo.length) || audioInfo.length <= 0) return {}
     return { info: JSON.stringify({ size: { x: 800, y: 800 }, length: audioInfo.length }) }
   }
 
   if (directory === 'polygen' && file.name.toLowerCase().endsWith('.glb')) {
+    let info: string | undefined
     try {
       options.onMetadataProgress?.('生成模型缩略图')
       const processed = await processModel(file)
+      info = processed.info
       options.onMetadataProgress?.('确认模型缩略图')
       const image = await ensureStoredFile(processed.image, 'screenshot/polygen', handler)
-      return { info: processed.info, image }
+      return { info, image }
     } catch (error) {
       console.warn('[campus] model thumbnail generation failed', error)
+      return { info }
     }
   }
 
