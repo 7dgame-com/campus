@@ -94,6 +94,9 @@ usePluginMessageBridge({
       setToken(newToken)
       hasToken.value = true
       refreshPermissions(true)
+    } else {
+      removeToken()
+      hasToken.value = false
     }
   },
   onDestroy: () => {

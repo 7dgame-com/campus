@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { createPluginUserWriteIdempotencyKey } from '../utils/writeId'
 import type { AxiosError, InternalAxiosRequestConfig } from 'axios'
 import {
   getToken,
@@ -61,8 +62,9 @@ async function tryRefreshToken(): Promise<string | null> {
   if (!refreshToken) return null
 
   try {
-    const res = await axios.post('/api/auth/refresh', { refreshToken })
-    const { accessToken, refreshToken: newRefreshToken } = res.data
+    const res = await axios.post('/api/v1/auth/refresh', { refreshToken })
+    const { accessToken, refreshToken: newRefreshToken } = res.data?.token ?? res.data
+    if (!accessToken) return null
     setToken(accessToken)
     if (newRefreshToken) setRefreshToken(newRefreshToken)
     return accessToken
@@ -94,6 +96,11 @@ async function getRequestToken(): Promise<string | null> {
 
 function setupInterceptors(instance: ReturnType<typeof axios.create>) {
   instance.interceptors.request.use(async (config) => {
+    const identityWrite = config.method === 'post' &&
+      (config.url === '/users/password' || config.url?.startsWith('/organization/'))
+    if (identityWrite && !config.headers.has('Idempotency-Key')) {
+      config.headers.set('Idempotency-Key', createPluginUserWriteIdempotencyKey())
+    }
     const token = await getRequestToken()
     if (token) config.headers.Authorization = `Bearer ${token}`
     return config
@@ -110,7 +117,9 @@ function setupInterceptors(instance: ReturnType<typeof axios.create>) {
         _retry?: boolean
       }
 
-      if (err.response?.status !== 401 || originalRequest._retry) {
+      // A password must not be replayed under a changed host account.
+      if (err.response?.status !== 401 || !originalRequest || originalRequest._retry ||
+        originalRequest.headers.has('Idempotency-Key')) {
         return Promise.reject(err)
       }
 

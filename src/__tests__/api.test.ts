@@ -229,4 +229,25 @@ describe('api token bootstrap', () => {
       campusApi.defaults.adapter = originalAdapter
     }
   })
+
+  it.each([401, 409, 502, 503, 504])('does not resend campus passwords on %s', async status => {
+    const { setToken, requestParentTokenRefresh } = await import('../utils/token')
+    setToken('campus-actor')
+    const { campusApi, updateCampusUserPassword } = await import('../api/index')
+    const original = campusApi.defaults.adapter
+    const keys: unknown[] = []
+    campusApi.defaults.adapter = async config => {
+      keys.push(config.headers.get('Idempotency-Key'))
+      throw { config, response: { status } }
+    }
+    try {
+      const payload = { organization_id: 7, user_ids: [2], password: 'fixture' }
+      await expect(updateCampusUserPassword(payload)).rejects.toMatchObject({ response: { status } })
+      expect(keys).toHaveLength(1)
+      expect(keys[0]).toEqual(expect.any(String))
+      expect(requestParentTokenRefresh).not.toHaveBeenCalled()
+    } finally {
+      campusApi.defaults.adapter = original
+    }
+  })
 })

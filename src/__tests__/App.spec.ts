@@ -109,5 +109,13 @@ describe('App handshake gate', () => {
 
     expect(wrapper.find('[data-test="route-view"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('handshake.connecting')
+
+    window.dispatchEvent(new MessageEvent('message', {
+      source: window.parent,
+      data: { type: 'TOKEN_UPDATE', id: 'logout', payload: { token: '' } },
+    }))
+    await nextTick()
+    expect(tokenState.token).toBeNull()
+    expect(wrapper.find('[data-test="route-view"]').exists()).toBe(false)
   })
 })

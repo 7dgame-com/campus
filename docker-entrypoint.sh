@@ -82,8 +82,12 @@ generate_lb_config() {
     CHAIN_RESULT="
     # ============ 反向代理 - ${LOC_PATH} (单后端直连) ============
     location ${LOC_PATH} {
+        if (\$request_method = 'OPTIONS') {
+            return 204;
+        }
         rewrite ^${LOC_PATH}(.*)\$ /\$1 break;
         proxy_pass ${url};
+        proxy_next_upstream off;
 
         proxy_ssl_server_name on;
         proxy_set_header Host ${host};
@@ -217,6 +221,15 @@ map \$${PREFIX_NAME}_pool \$${PREFIX_NAME}_fb_host {"
   CHAIN_RESULT="
     # ============ 反向代理 - ${LOC_PATH} (负载均衡 + Failover) ============
     location ${LOC_PATH} {
+        if (\$request_method = 'OPTIONS') {
+            return 204;
+        }
+        proxy_next_upstream off;
+        proxy_intercept_errors on;
+        if (\$allow_identity_failover) {
+            error_page 502 503 504 = @${PREFIX_NAME}_failover;
+        }
+
         rewrite ^${LOC_PATH}(.*)\$ /\$1 break;
         proxy_pass \$${PREFIX_NAME}_backend_url;
 
@@ -230,8 +243,6 @@ map \$${PREFIX_NAME}_pool \$${PREFIX_NAME}_fb_host {"
         proxy_read_timeout 120s;
         proxy_send_timeout 120s;
 
-        proxy_intercept_errors on;
-        error_page 502 503 504 = @${PREFIX_NAME}_failover;
     }
 
     # ============ 反向代理 - ${LOC_PATH} Failover ============

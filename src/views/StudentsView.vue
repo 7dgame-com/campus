@@ -701,6 +701,7 @@ function openPasswordDialog(user?: CampusManagedUser) {
 }
 
 async function submitPassword() {
+  if (passwordSubmitting.value) return
   const orgId = requireOrganization()
   if (!orgId) return
   if (!temporaryPassword.value) {
@@ -712,28 +713,39 @@ async function submitPassword() {
   const skippedCount = selectedBatchSkippedTargets().length
   const note = batchProtectionNote()
 
+  const ids = targetUserIds()
+  const scope = operationScope()
+  passwordSubmitting.value = true
   try {
-    await ElMessageBox.confirm(`确认将 ${targetDescription} 的密码修改为当前输入的临时密码？${note ? `\n${note}` : ''}`, '二次确认', {
+    const confirmed = await ElMessageBox.confirm(`确认将 ${targetDescription} 的密码修改为当前输入的临时密码？${note ? `\n${note}` : ''}`, '二次确认', {
       type: 'warning',
       confirmButtonText: '确认修改',
       cancelButtonText: '取消',
-    })
-  } catch {
-    return
-  }
-
-  passwordSubmitting.value = true
-  try {
+    }).then(() => true, () => false)
+    if (!confirmed) return
+    if (organizationId.value !== orgId || operationScope() !== scope ||
+      JSON.stringify(targetUserIds()) !== JSON.stringify(ids)) {
+      ElMessage.warning('组织或目标账号已更改，请重新确认')
+      return
+    }
     const { data } = await updateCampusUserPassword({
       organization_id: orgId,
-      user_ids: targetUserIds(),
+      user_ids: ids,
       password: temporaryPassword.value,
-      operation_scope: operationScope(),
+      operation_scope: scope,
     })
     passwordDialogVisible.value = false
+    temporaryPassword.value = ''
     showResults('修改密码', data.data.results, data.data.success_count, data.data.failed_count, data.data.skipped_count ?? skippedCount)
-  } catch {
-    ElMessage.error('密码修改失败')
+  } catch (error) {
+    const status = (error as { response?: { status?: number } })?.response?.status
+    if (!status || status === 409 || status === 408 || status >= 500) {
+      temporaryPassword.value = ''
+      passwordDialogVisible.value = false
+      ElMessage.warning('密码修改结果待确认。请先核对账号状态，勿重复提交。')
+    } else {
+      ElMessage.error(status === 401 ? '登录已过期，请重新登录后核对账号。' : '密码修改失败')
+    }
   } finally {
     passwordSubmitting.value = false
   }

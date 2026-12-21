@@ -57,4 +57,14 @@ describe('plugin-template auth-session routing semantics', () => {
     expect(nginxTemplate).toMatch(/location = \/api-diagnostics \{[\s\S]*?return 404;/)
     expect(nginxTemplate).toMatch(/location = \/api-diagnostics\/ \{[\s\S]*?return 404;/)
   })
+
+  it('excludes identity writes from both upstream retries and 5xx failover', () => {
+    const config = readFileSync(resolve(process.cwd(), 'nginx.conf.template'), 'utf8')
+    const entrypoint = readFileSync(resolve(process.cwd(), 'docker-entrypoint.sh'), 'utf8')
+    expect(config).toContain('Idempotency-Key')
+    expect(config).toContain('map "$request_method:$uri" $allow_identity_failover')
+    expect(config).toContain('plugin-campus/users/password')
+    expect(entrypoint).toContain('proxy_next_upstream off;')
+    expect(entrypoint).toMatch(/if \(\\\$allow_identity_failover\) \{\s+error_page 502 503 504/)
+  })
 })
