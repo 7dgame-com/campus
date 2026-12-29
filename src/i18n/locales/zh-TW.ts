@@ -1,4 +1,15 @@
 export default {
+  pluginSession: {
+    openMenu: '展開工具導覽',
+    closeMenu: '收合工具導覽',
+    connecting: '正在連線至工作區…',
+    timeout: '未收到工作區回應，請重新連線。',
+    failed: '暫時無法確認存取權限。',
+    denied: '目前帳號無權存取此頁面。',
+    retry: '重試',
+    fromHost: '請從工作區開啟此工具。',
+    pageFailed: '頁面載入失敗，請重試。',
+  },
   pluginMeta: {
     name: '校園管理',
     description: '整合目前組織內帳號、資源、場景和教學工具入口',
@@ -21,6 +32,7 @@ export default {
     apiDiagnostics: 'API 診斷',
   },
   dashboard: {
+    summaryFailed: '暫時無法讀取目前組織的帳號統計。',
     eyebrow: '校園場景方案',
     title: '校園管理工具',
     description: '以既有基礎外掛能力為底座，將組織、使用者和外掛授權轉換為組織內可審閱、可落地的資料管理路徑。',

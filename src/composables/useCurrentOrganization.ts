@@ -9,7 +9,8 @@ const loading = ref(false)
 const loaded = ref(false)
 const error = ref('')
 let loadPromise: Promise<void> | null = null
-let loadedOrganizationContext = ''
+const loadedOrganizationContext = ref('')
+let revision = 0
 
 function normalizeOrganizationKey(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
@@ -29,8 +30,12 @@ function findOrganization(
   return organizations.find((item) => matchesOrganization(item, key)) ?? null
 }
 
-async function fetchOrganizationByKey(key: string): Promise<OrganizationSummary | null> {
+async function fetchOrganizationByKey(
+  key: string,
+  current: () => boolean,
+): Promise<OrganizationSummary | null> {
   const { data } = await listOrganizations(key)
+  if (!current()) return null
   const organizations = normalizeList<OrganizationSummary>(data)
   const matchedOrganization = findOrganization(organizations, key)
   if (matchedOrganization) return matchedOrganization
@@ -40,23 +45,41 @@ async function fetchOrganizationByKey(key: string): Promise<OrganizationSummary 
 }
 
 export function useCurrentOrganization() {
-  const { user } = useAuthSession()
-  const {
-    currentOrganizationId,
-    currentOrganizationName,
-    currentOrganizationTitle,
-  } = usePermissions()
+  const { user, isAuthenticated } = useAuthSession()
+  const { currentOrganizationId, currentOrganizationName, currentOrganizationTitle } =
+    usePermissions()
 
   const organizationName = computed(() => normalizeOrganizationKey(currentOrganizationName.value))
-  const organizationId = computed(() => currentOrganizationId.value ?? organization.value?.id ?? null)
+  const organizationContextSignature = computed(() =>
+    JSON.stringify([
+      isAuthenticated.value,
+      user.value?.id,
+      organizationName.value,
+      currentOrganizationId.value,
+      currentOrganizationTitle.value,
+    ]),
+  )
+  // Never expose a previous lookup while the next watcher or view is mounting.
+  const scopedOrganization = computed(() =>
+    loadedOrganizationContext.value === organizationContextSignature.value
+      ? organization.value
+      : null,
+  )
+  const organizationId = computed(
+    () => currentOrganizationId.value ?? scopedOrganization.value?.id ?? null,
+  )
   const organizationTitle = computed(() => {
-    const resolvedTitle = currentOrganizationId.value === null || organization.value?.id === currentOrganizationId.value
-      ? organization.value?.title
-      : ''
-    return resolvedTitle
-      || normalizeOrganizationKey(currentOrganizationTitle.value)
-      || organizationName.value
-      || (organizationId.value === null ? '' : `组织 #${organizationId.value}`)
+    const resolvedTitle =
+      currentOrganizationId.value === null ||
+      scopedOrganization.value?.id === currentOrganizationId.value
+        ? scopedOrganization.value?.title
+        : ''
+    return (
+      resolvedTitle ||
+      normalizeOrganizationKey(currentOrganizationTitle.value) ||
+      organizationName.value ||
+      (organizationId.value === null ? '' : `组织 #${organizationId.value}`)
+    )
   })
 
   const hostOrganization = computed<OrganizationSummary | null>(() => {
@@ -72,18 +95,12 @@ export function useCurrentOrganization() {
     }
   })
 
-  const organizationContextSignature = computed(() =>
-    [
-      organizationName.value,
-      currentOrganizationId.value ?? '',
-      currentOrganizationTitle.value,
-    ].join(':')
-  )
-
   function resetOrganizationState(context: string) {
-    loadedOrganizationContext = context
+    revision++
     organization.value = null
+    loadedOrganizationContext.value = context
     loaded.value = false
+    loading.value = false
     error.value = ''
     loadPromise = null
   }
@@ -91,72 +108,81 @@ export function useCurrentOrganization() {
   async function loadCurrentOrganization(force = false) {
     const key = organizationName.value
     const context = organizationContextSignature.value
-    if (context !== loadedOrganizationContext) {
+    if (context !== loadedOrganizationContext.value) {
       resetOrganizationState(context)
     }
 
-    if (loaded.value && !force) return
-    if (loadPromise && !force) {
-      await loadPromise
-      return
-    }
+    if (!isAuthenticated.value) return
+    if (!force && loadPromise) return loadPromise
+    if (!force && loaded.value) return
 
-    loadPromise = (async () => {
-      loading.value = true
-      error.value = ''
+    const request = ++revision
+    const current = () =>
+      request === revision && isAuthenticated.value && organizationContextSignature.value === context
+    loading.value = true
+    error.value = ''
 
-      try {
-        if (hostOrganization.value) {
-          organization.value = hostOrganization.value
-          loaded.value = true
-          return
-        }
-
-        if (key === '') {
-          organization.value = null
-          loaded.value = true
-          error.value = '当前插件没有组织上下文'
-          return
-        }
-
-        const sessionOrganization = user.value?.organizations?.find((item) =>
-          matchesOrganization(item, key)
-        )
-        if (sessionOrganization) {
-          organization.value = sessionOrganization
-          loaded.value = true
-          return
-        }
-
-        organization.value = await fetchOrganizationByKey(key)
+    async function resolveOrganization() {
+      if (hostOrganization.value) {
+        organization.value = hostOrganization.value
         loaded.value = true
-
-        if (!organization.value) {
-          error.value = `未找到当前组织：${key}`
-        }
-      } catch {
-        organization.value = null
-        loaded.value = false
-        error.value = '当前组织加载失败'
-      } finally {
-        loading.value = false
-        loadPromise = null
+        return
       }
-    })()
 
-    await loadPromise
+      if (key === '') {
+        organization.value = null
+        loaded.value = true
+        error.value = '当前插件没有组织上下文'
+        return
+      }
+
+      const sessionOrganization = user.value?.organizations?.find((item) =>
+        matchesOrganization(item, key),
+      )
+      if (sessionOrganization) {
+        organization.value = sessionOrganization
+        loaded.value = true
+        return
+      }
+
+      const result = await fetchOrganizationByKey(key, current)
+      if (!current()) return
+      organization.value = result
+      loaded.value = true
+
+      if (!organization.value) {
+        error.value = `未找到当前组织：${key}`
+      }
+    }
+    loadPromise = resolveOrganization()
+      .catch(() => {
+        if (current()) {
+          organization.value = null
+          loaded.value = false
+          error.value = '当前组织加载失败'
+        }
+      })
+      .finally(() => {
+        if (request === revision) {
+          loading.value = false
+          loadPromise = null
+        }
+      })
+    return loadPromise
   }
 
-  watch(organizationContextSignature, (signature, previousSignature) => {
-    if (signature === previousSignature) return
+  watch(organizationContextSignature, (signature) => {
+    // All page instances share the same organization. The first observer
+    // handles the change, the others reuse its read.
+    if (signature === loadedOrganizationContext.value) return
     resetOrganizationState(signature)
     if (hostOrganization.value || organizationName.value) {
-      void loadCurrentOrganization(true)
+      void loadCurrentOrganization()
     }
   })
 
   return {
-    organization: readonly(organization),
+    organization: readonly(scopedOrganization),
     organizationId,
     organizationName,
     organizationTitle,

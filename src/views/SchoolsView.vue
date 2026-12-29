@@ -23,8 +23,12 @@
 </template>
 
 <script setup lang="ts">
+import { ElLoadingDirective as vLoading, ElMessage, ElTable, ElTableColumn } from 'element-plus'
+import 'element-plus/es/components/loading/style/css'
+import 'element-plus/es/components/message/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
 import { computed, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
 import { useCurrentOrganization } from '../composables/useCurrentOrganization'
 
 const {

@@ -2,6 +2,9 @@ import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import StudentsView from '../views/StudentsView.vue'
+import { ElMessageBox } from 'element-plus'
+import { clearCampusContent, importCampusSceneZip, previewCampusClearContent, updateCampusUserPassword, uploadCampusResource } from '../api'
+import { ensureMainUploadedFile } from '../services/mainFileUpload'
 
 const { ElPagination } = await vi.importActual<typeof import('element-plus')>('element-plus')
 
@@ -45,6 +48,8 @@ vi.mock('../composables/usePermissions', () => ({
   }),
 }))
 
+vi.mock('../services/mainFileUpload', () => ({ ensureMainUploadedFile: vi.fn() }))
+
 vi.mock('../api', () => ({
   clearCampusContent: vi.fn(),
   importCampusSceneZip: vi.fn(),
@@ -55,7 +60,8 @@ vi.mock('../api', () => ({
   uploadCampusResource: vi.fn(),
 }))
 
-vi.mock('element-plus', () => ({
+vi.mock('element-plus', async (importOriginal) => ({
+  ...await importOriginal<typeof import('element-plus')>(),
   ElMessage: {
     error: vi.fn(),
     success: vi.fn(),
@@ -133,6 +139,135 @@ describe('StudentsView automatic statistics scope', () => {
 
   afterEach(() => {
     document.body.innerHTML = ''
+  })
+
+  it('accepts a single confirmation for the original selection and clears the temporary input', async () => {
+    vi.mocked(ElMessageBox.confirm).mockResolvedValueOnce('confirm')
+    vi.mocked(updateCampusUserPassword).mockResolvedValueOnce({
+      data: { data: { results: [], success_count: 1, failed_count: 0 } },
+    } as never)
+    const wrapper = mountView()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.selectedUsers = [{ id: 5, roles: ['user'] }]
+    vm.openPasswordDialog()
+    vm.temporaryPassword = 'test-only'
+    await Promise.all([vm.submitPassword(), vm.submitPassword()])
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(updateCampusUserPassword).toHaveBeenCalledTimes(1)
+    expect(updateCampusUserPassword).toHaveBeenCalledWith(expect.objectContaining({
+      user_ids: [5], organization_id: 7, operation_scope: 'batch',
+    }))
+    expect(vm.temporaryPassword).toBe('')
+    expect(vm.resultDialogVisible).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('never assigns an uploaded file to the next organization', async () => {
+    let finish!: (value: unknown) => void
+    vi.mocked(ensureMainUploadedFile).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = resolve as (value: unknown) => void
+    }))
+    const wrapper = mountView()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.openResourceDialog({ id: 5, roles: ['user'] })
+    vm.resourceUploadItems = [{ file: new File(['data'], 'room.png'), type: 'picture' }]
+    const pending = vm.submitUploadResource()
+    expect(ensureMainUploadedFile).toHaveBeenCalledTimes(1)
+    const signal = vi.mocked(ensureMainUploadedFile).mock.calls[0][1].signal
+    mocks.organizationId.value = 9
+    finish({ filename: 'room.png' })
+    await pending
+    expect(signal?.aborted).toBe(true)
+    expect(uploadCampusResource).not.toHaveBeenCalled()
+    expect(vm.resourceDialogVisible).toBe(false)
+    expect(vm.resourceUploadItems).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('does not broaden a selected-account confirmation when a list refresh clears the selection', async () => {
+    let confirm!: () => void
+    vi.mocked(ElMessageBox.confirm).mockImplementationOnce(() => new Promise((resolve) => {
+      confirm = () => resolve('confirm')
+    }))
+    const wrapper = mountView()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.selectedUsers = [{ id: 5, roles: ['user'] }]
+    vm.openPasswordDialog()
+    vm.temporaryPassword = 'test-only'
+    const pending = vm.submitPassword()
+    expect(ElMessageBox.confirm).toHaveBeenCalledOnce()
+    vm.selectedUsers = []
+    confirm()
+    await pending
+
+    expect(updateCampusUserPassword).not.toHaveBeenCalled()
+    expect(vm.passwordDialogVisible).toBe(false)
+    expect(vm.temporaryPassword).toBe('')
+    wrapper.unmount()
+  })
+
+  it('prevents the previous clear preview or confirmation from acting on another organization', async () => {
+    let finish!: (value: unknown) => void
+    vi.mocked(previewCampusClearContent).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = resolve as (value: unknown) => void
+    }))
+    const wrapper = mountView()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    const pending = vm.openClearDialog({ id: 5, roles: ['user'] })
+    mocks.organizationId.value = 9
+    await nextTick()
+    finish({ data: { data: { user_count: 2 } } })
+    await pending
+    expect(vm.clearPreview).toBeNull()
+    expect(vm.clearDialogVisible).toBe(false)
+    expect(vm.activeUser).toBeNull()
+    expect(clearCampusContent).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('rejects an old confirmation even when the same organization becomes active again', async () => {
+    let confirm!: () => void
+    vi.mocked(ElMessageBox.confirm).mockImplementationOnce(() => new Promise((resolve) => {
+      confirm = () => resolve('confirm')
+    }))
+    vi.mocked(previewCampusClearContent).mockResolvedValueOnce({ data: { data: { user_count: 1 } } } as never)
+    const wrapper = mountView()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    await vm.openClearDialog({ id: 5, roles: ['user'] })
+    const pending = vm.submitClearContent()
+    expect(ElMessageBox.confirm).toHaveBeenCalledOnce()
+    mocks.organizationId.value = 9
+    mocks.organizationId.value = 7
+    confirm()
+    await pending
+    expect(clearCampusContent).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('stops scheduling scene imports when the user leaves the page', async () => {
+    vi.mocked(ElMessageBox.confirm).mockResolvedValueOnce('confirm')
+    let finish!: (value: unknown) => void
+    vi.mocked(importCampusSceneZip).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = resolve as (value: unknown) => void
+    }))
+    const wrapper = mountView()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.selectedUsers = [{ id: 5, roles: ['user'] }, { id: 6, roles: ['user'] }]
+    vm.openSceneImportDialog()
+    vm.sceneImportFile = new File(['test-only'], 'room.zip')
+    const pending = vm.submitImportScene()
+    await flushPromises()
+    expect(importCampusSceneZip).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+    finish({ data: { data: { results: [] } } })
+    await pending
+    expect(importCampusSceneZip).toHaveBeenCalledTimes(1)
   })
 
   it('loads organization accounts when the host resolves an organization', async () => {

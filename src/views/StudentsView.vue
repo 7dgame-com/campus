@@ -266,6 +266,7 @@
     </el-dialog>
 
     <LoginAuditDialog
+      :key="scopeSignature"
       ref="loginAuditDialogRef"
       :organization-id="organizationId"
       :allow-platform-scope="hasPlatformScope"
@@ -274,9 +275,47 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import {
+  ElAlert,
+  ElButton,
+  ElDialog,
+  ElForm,
+  ElFormItem,
+  ElIcon,
+  ElInput,
+  ElLoadingDirective as vLoading,
+  ElMessage,
+  ElMessageBox,
+  ElPagination,
+  ElProgress,
+  ElSkeleton,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+  ElUpload,
+  type UploadFile,
+  type UploadFiles,
+  type UploadUserFile,
+} from 'element-plus'
+import 'element-plus/es/components/alert/style/css'
+import 'element-plus/es/components/button/style/css'
+import 'element-plus/es/components/dialog/style/css'
+import 'element-plus/es/components/form/style/css'
+import 'element-plus/es/components/form-item/style/css'
+import 'element-plus/es/components/icon/style/css'
+import 'element-plus/es/components/input/style/css'
+import 'element-plus/es/components/loading/style/css'
+import 'element-plus/es/components/message/style/css'
+import 'element-plus/es/components/message-box/style/css'
+import 'element-plus/es/components/pagination/style/css'
+import 'element-plus/es/components/progress/style/css'
+import 'element-plus/es/components/skeleton/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
+import 'element-plus/es/components/tag/style/css'
+import 'element-plus/es/components/upload/style/css'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox, type UploadFile, type UploadFiles, type UploadUserFile } from 'element-plus'
 import { Brush, Clock, DocumentAdd, Key, Refresh, Upload } from '@element-plus/icons-vue'
 import {
   clearCampusContent,
@@ -390,6 +429,7 @@ const resultDialogVisible = ref(false)
 const resultTitle = ref('')
 const operationResults = ref<CampusOperationResult[]>([])
 let mounted = false
+let disposed = false
 let userListRequestSequence = 0
 const resourceTypeOptions = campusResourceTypeOptions
 
@@ -405,6 +445,61 @@ const scopeSignature = computed(() => [
   organizationName.value,
   hasPlatformScope.value ? 'platform' : 'organization-or-unavailable',
 ].join(':'))
+
+// A confirmation and each subsequent batch step belong to one dialog and
+// one target selection. Never recalculate an empty selection as “all users”.
+let operation = new AbortController()
+const actionDialogs = [passwordDialogVisible, clearDialogVisible, resourceDialogVisible, sceneImportDialogVisible]
+
+function cancelOperation() {
+  operation.abort()
+  operation = new AbortController()
+  temporaryPassword.value = ''
+  passwordSubmitting.value = false
+  clearPreview.value = null
+  clearPreviewLoading.value = false
+  clearSubmitting.value = false
+  resourceSubmitting.value = false
+  resourceUploadItems.value = []
+  resourceUploadFileList.value = []
+  resourceName.value = ''
+  resourceInfo.value = ''
+  resourceBatchProgress.value = null
+  resourceFileProgress.value = null
+  resourceStorageProgress.value = null
+  sceneImportSubmitting.value = false
+  sceneImportFileList.value = []
+  sceneImportFile.value = null
+  sceneImportProgress.value = null
+}
+
+function closeActionDialogs() {
+  for (const visible of actionDialogs) visible.value = false
+}
+
+watch(actionDialogs, (next, previous) => {
+  if (previous.some((wasOpen, i) => wasOpen && !next[i])) cancelOperation()
+}, { flush: 'sync' })
+
+watch([scopeSignature, canOperate], () => {
+  closeActionDialogs()
+  activeUser.value = null
+  selectedUsers.value = []
+  resultDialogVisible.value = false
+  operationResults.value = []
+}, { flush: 'sync' })
+
+watch(() => activeUser.value?.id ?? selectedUsers.value.map(user => user.id).join(','), () => {
+  closeActionDialogs()
+}, { flush: 'sync' })
+
+onBeforeUnmount(() => {
+  disposed = true
+  mounted = false
+  userListRequestSequence += 1
+  operation.abort()
+  temporaryPassword.value = ''
+})
 
 function openLoginAudit(user: CampusManagedUser) {
   loginAuditDialogRef.value?.open(user)
@@ -536,6 +631,7 @@ function targetUserIds() {
 }
 
 function requireOrganization() {
+  if (disposed || !canManageAccounts.value) return null
   if (!organizationId.value) {
     const detail = organizationError.value
       || (organizationName.value ? `组织标识：${organizationName.value}` : '缺少组织上下文')
@@ -626,6 +722,7 @@ function invalidateUserList() {
 }
 
 async function loadUsers() {
+  if (disposed) return
   const requestId = ++userListRequestSequence
   const orgId = organizationId.value
   if (!orgId && !hasPlatformScope.value) {
@@ -663,17 +760,19 @@ async function loadUsers() {
   }
 }
 
-async function loadAllManageableUsers(orgId: number): Promise<CampusManagedUser[]> {
+async function loadAllManageableUsers(orgId: number, signal: AbortSignal): Promise<CampusManagedUser[]> {
   const allUsers: CampusManagedUser[] = []
   let nextPage = 1
   let expectedTotal = Number.POSITIVE_INFINITY
 
   while (allUsers.length < expectedTotal) {
+    signal.throwIfAborted()
     const { data } = await listCampusManagedUsers({
       page: nextPage,
       pageSize: ALL_MANAGED_USERS_PAGE_SIZE,
       organization_id: orgId,
     })
+    signal.throwIfAborted()
     const pageUsers = normalizeList<CampusManagedUser>(data)
     const totalUsers = normalizeTotal<CampusManagedUser>(data)
 
@@ -701,9 +800,8 @@ function openPasswordDialog(user?: CampusManagedUser) {
 }
 
 async function submitPassword() {
-  if (passwordSubmitting.value) return
   const orgId = requireOrganization()
-  if (!orgId) return
+  if (!orgId || !passwordDialogVisible.value || passwordSubmitting.value) return
   if (!temporaryPassword.value) {
     ElMessage.warning('请输入临时密码')
     return
@@ -712,9 +810,10 @@ async function submitPassword() {
   const targetDescription = targetSummary.value.replace('目标账号：', '')
   const skippedCount = selectedBatchSkippedTargets().length
   const note = batchProtectionNote()
-
   const ids = targetUserIds()
   const scope = operationScope()
+
+  const { signal } = operation
   passwordSubmitting.value = true
   try {
     const confirmed = await ElMessageBox.confirm(`确认将 ${targetDescription} 的密码修改为当前输入的临时密码？${note ? `\n${note}` : ''}`, '二次确认', {
@@ -722,7 +821,7 @@ async function submitPassword() {
       confirmButtonText: '确认修改',
       cancelButtonText: '取消',
     }).then(() => true, () => false)
-    if (!confirmed) return
+    if (signal.aborted || !confirmed) return
     if (organizationId.value !== orgId || operationScope() !== scope ||
       JSON.stringify(targetUserIds()) !== JSON.stringify(ids)) {
       ElMessage.warning('组织或目标账号已更改，请重新确认')
@@ -734,10 +833,12 @@ async function submitPassword() {
       password: temporaryPassword.value,
       operation_scope: scope,
     })
+    if (signal.aborted) return
     passwordDialogVisible.value = false
     temporaryPassword.value = ''
     showResults('修改密码', data.data.results, data.data.success_count, data.data.failed_count, data.data.skipped_count ?? skippedCount)
   } catch (error) {
+    if (signal.aborted) return
     const status = (error as { response?: { status?: number } })?.response?.status
     if (!status || status === 409 || status === 408 || status >= 500) {
       temporaryPassword.value = ''
@@ -747,7 +848,7 @@ async function submitPassword() {
       ElMessage.error(status === 401 ? '登录已过期，请重新登录后核对账号。' : '密码修改失败')
     }
   } finally {
-    passwordSubmitting.value = false
+    if (!signal.aborted) passwordSubmitting.value = false
   }
 }
 
@@ -767,6 +868,7 @@ async function loadClearPreview() {
   const orgId = requireOrganization()
   if (!orgId) return
 
+  const { signal } = operation
   clearPreviewLoading.value = true
   try {
     const { data } = await previewCampusClearContent({
@@ -774,21 +876,26 @@ async function loadClearPreview() {
       user_ids: targetUserIds(),
       operation_scope: operationScope(),
     })
-    clearPreview.value = data.data
+    if (!signal.aborted) clearPreview.value = data.data
   } catch {
+    if (signal.aborted) return
     clearPreview.value = null
     ElMessage.error('清空预览加载失败')
   } finally {
-    clearPreviewLoading.value = false
+    if (!signal.aborted) clearPreviewLoading.value = false
   }
 }
 
 async function submitClearContent() {
   const orgId = requireOrganization()
-  if (!orgId || !clearPreview.value) return
+  if (!orgId || !clearDialogVisible.value || !clearPreview.value || clearSubmitting.value) return
   const skippedCount = selectedBatchSkippedTargets().length || clearPreview.value.skipped_count || 0
   const note = batchProtectionNote()
+  const ids = targetUserIds()
+  const scope = operationScope()
 
+  const { signal } = operation
+  clearSubmitting.value = true
   try {
     await ElMessageBox.confirm(`确认清空目标账号的资源和场景？此操作不可撤销。${note ? `\n${note}` : ''}`, '二次确认', {
       type: 'warning',
@@ -796,24 +903,26 @@ async function submitClearContent() {
       cancelButtonText: '取消',
     })
   } catch {
+    if (!signal.aborted) clearSubmitting.value = false
     return
   }
 
-  clearSubmitting.value = true
   try {
+    if (signal.aborted) return
     const { data } = await clearCampusContent({
       organization_id: orgId,
-      user_ids: targetUserIds(),
-      operation_scope: operationScope(),
+      user_ids: ids,
+      operation_scope: scope,
       confirm: true,
     })
+    if (signal.aborted) return
     clearDialogVisible.value = false
     showResults('清空资源和场景', data.data.results, data.data.success_count, data.data.failed_count, data.data.skipped_count ?? skippedCount)
     await loadUsers()
   } catch {
-    ElMessage.error('清空资源和场景失败')
+    if (!signal.aborted) ElMessage.error('清空资源和场景失败')
   } finally {
-    clearSubmitting.value = false
+    if (!signal.aborted) clearSubmitting.value = false
   }
 }
 
@@ -892,11 +1001,14 @@ function syncSceneImportFiles(uploadFiles: UploadFiles) {
 
 async function submitImportScene() {
   const orgId = requireOrganization()
-  if (!orgId || !sceneImportFile.value) return
+  if (!orgId || !sceneImportDialogVisible.value || !sceneImportFile.value || sceneImportSubmitting.value) return
+  const file = sceneImportFile.value
 
   const targetDescription = sceneImportTargetSummary.value.replace('目标账号：', '')
   const note = sceneImportProtectionNote()
 
+  const { signal } = operation
+  sceneImportSubmitting.value = true
   try {
     await ElMessageBox.confirm(`确认将该场景包按账号依次导入到 ${targetDescription}？${note ? `\n${note}` : ''}`, '二次确认', {
       type: 'warning',
@@ -904,29 +1016,32 @@ async function submitImportScene() {
       cancelButtonText: '取消',
     })
   } catch {
+    if (!signal.aborted) sceneImportSubmitting.value = false
     return
   }
 
-  sceneImportSubmitting.value = true
   try {
-    const { targets, skippedCount } = await resolveSceneImportTargets(orgId)
+    if (signal.aborted || file !== sceneImportFile.value) return
+    const { targets, skippedCount } = await resolveSceneImportTargets(orgId, signal)
+    if (signal.aborted) return
     if (!targets.length) {
       ElMessage.warning('没有可导入场景的普通学生账号')
       return
     }
 
-    const results = await importSceneForUsersSequentially(orgId, sceneImportFile.value, targets)
+    const results = await importSceneForUsersSequentially(orgId, file, targets, signal)
     const successCount = results.filter((result) => result.success).length
     const failedCount = results.length - successCount
 
+    if (signal.aborted) return
     sceneImportDialogVisible.value = false
     showResults('导入场景', results, successCount, failedCount, skippedCount)
     await loadUsers()
   } catch (error) {
-    ElMessage.error(`导入场景失败：${requestErrorMessage(error)}`)
+    if (!signal.aborted) ElMessage.error(`导入场景失败：${requestErrorMessage(error)}`)
   } finally {
-    sceneImportSubmitting.value = false
-    sceneImportProgress.value = null
+    if (!signal.aborted) sceneImportSubmitting.value = false
+    if (!signal.aborted) sceneImportProgress.value = null
   }
 }
 
@@ -953,24 +1068,25 @@ function warnSkippedSceneImportTargets(skippedTargets: CampusManagedUser[]) {
   ElMessage.warning(`导入场景已跳过 ${skippedTargets.length} 个 root/admin/manager 账号`)
 }
 
-async function resolveSceneImportTargets(orgId: number): Promise<{ targets: CampusManagedUser[]; skippedCount: number }> {
+async function resolveSceneImportTargets(orgId: number, signal: AbortSignal): Promise<{ targets: CampusManagedUser[]; skippedCount: number }> {
   if (activeUser.value) {
     return { targets: [activeUser.value], skippedCount: 0 }
   }
 
   const sourceTargets = selectedUsers.value.length
     ? selectedUsers.value.slice()
-    : await loadAllManageableUsers(orgId)
+    : await loadAllManageableUsers(orgId, signal)
   const { allowed, skipped } = splitBatchTargets(sourceTargets)
   warnSkippedSceneImportTargets(skipped)
 
   return { targets: allowed, skippedCount: skipped.length }
 }
 
-async function importSceneForUsersSequentially(orgId: number, file: File, targets: CampusManagedUser[]): Promise<CampusOperationResult[]> {
+async function importSceneForUsersSequentially(orgId: number, file: File, targets: CampusManagedUser[], signal: AbortSignal): Promise<CampusOperationResult[]> {
   const results: CampusOperationResult[] = []
 
   for (const [index, user] of targets.entries()) {
+    signal.throwIfAborted()
     sceneImportProgress.value = {
       current: index + 1,
       total: targets.length,
@@ -1001,17 +1117,22 @@ async function importSceneForUsersSequentially(orgId: number, file: File, target
 
 async function submitUploadResource() {
   const orgId = requireOrganization()
-  if (!orgId || !resourceUploadItems.value.length) return
+  if (!orgId || !resourceDialogVisible.value || !resourceUploadItems.value.length || resourceSubmitting.value) return
+  const { signal } = operation
+  const scope = operationScope()
+  const ids = targetUserIds()
+  const uploadItems = resourceUploadItems.value.slice()
 
   resourceSubmitting.value = true
   try {
     let batchTargets: CampusManagedUser[] = []
     let skippedCount = selectedBatchSkippedTargets().length
 
-    if (!activeUser.value) {
+    if (scope === 'batch') {
       const sourceTargets = selectedUsers.value.length
         ? selectedUsers.value.slice()
-        : await loadAllManageableUsers(orgId)
+        : await loadAllManageableUsers(orgId, signal)
+      if (signal.aborted) return
       const { allowed, skipped } = splitBatchTargets(sourceTargets)
       skippedCount = skipped.length
       warnSkippedBatchTargets(skipped)
@@ -1023,60 +1144,66 @@ async function submitUploadResource() {
       batchTargets = allowed
     }
 
-    const uploadItems = resourceUploadItems.value.slice()
     const results: CampusOperationResult[] = []
 
     for (const [index, item] of uploadItems.entries()) {
+      if (signal.aborted) return
       resourceFileProgress.value = {
         current: index + 1,
         total: uploadItems.length,
         filename: item.file.name,
       }
 
-      const resourcePayload = await prepareResourceUploadPayload(orgId, item, uploadItems.length)
+      const resourcePayload = await prepareResourceUploadPayload(orgId, item, uploadItems.length, signal)
+      if (signal.aborted) return
 
-      if (!activeUser.value) {
-        results.push(...await uploadResourceForSelectedUsersSequentially(resourcePayload, batchTargets))
+      if (scope === 'batch') {
+        results.push(...await uploadResourceForSelectedUsersSequentially(resourcePayload, batchTargets, signal))
         continue
       }
 
       const { data } = await uploadCampusResource({
         ...resourcePayload,
-        user_ids: targetUserIds(),
-        operation_scope: operationScope(),
+        user_ids: ids,
+        operation_scope: scope,
       })
       results.push(...data.data.results)
     }
 
+    if (signal.aborted) return
     const successCount = results.filter((result) => result.success).length
     const failedCount = results.length - successCount
     resourceDialogVisible.value = false
     showResults('上传资源', results, successCount, failedCount, skippedCount)
     await loadUsers()
   } catch (error) {
-    ElMessage.error(`上传资源失败：${requestErrorMessage(error)}`)
+    if (!signal.aborted) ElMessage.error(`上传资源失败：${requestErrorMessage(error)}`)
   } finally {
-    resourceSubmitting.value = false
-    resourceBatchProgress.value = null
-    resourceFileProgress.value = null
-    resourceStorageProgress.value = null
+    if (!signal.aborted) {
+      resourceSubmitting.value = false
+      resourceBatchProgress.value = null
+      resourceFileProgress.value = null
+      resourceStorageProgress.value = null
+    }
   }
 }
 
-async function prepareResourceUploadPayload(orgId: number, item: ResourceUploadItem, selectedFileCount: number): Promise<ResourceUploadPayload> {
+async function prepareResourceUploadPayload(orgId: number, item: ResourceUploadItem, selectedFileCount: number, signal: AbortSignal): Promise<ResourceUploadPayload> {
   const uploadedFile = await ensureMainUploadedFile(item.file, {
+    signal,
     directory: resourceStorageDirectory(item.type),
     onHashProgress: (progress) => {
-      resourceStorageProgress.value = { label: '计算文件 MD5', progress }
+      if (!signal.aborted) resourceStorageProgress.value = { label: '计算文件 MD5', progress }
     },
     onUploadProgress: (progress) => {
-      resourceStorageProgress.value = { label: '确认资源文件', progress }
+      if (!signal.aborted) resourceStorageProgress.value = { label: '确认资源文件', progress }
     },
     onMetadataProgress: (label) => {
-      resourceStorageProgress.value = { label, progress: 1 }
+      if (!signal.aborted) resourceStorageProgress.value = { label, progress: 1 }
     },
   })
 
+  signal.throwIfAborted()
   return {
     organization_id: orgId,
     file: uploadedFile,
@@ -1086,10 +1213,11 @@ async function prepareResourceUploadPayload(orgId: number, item: ResourceUploadI
   }
 }
 
-async function uploadResourceForSelectedUsersSequentially(payload: ResourceUploadPayload, targets: CampusManagedUser[]): Promise<CampusOperationResult[]> {
+async function uploadResourceForSelectedUsersSequentially(payload: ResourceUploadPayload, targets: CampusManagedUser[], signal: AbortSignal): Promise<CampusOperationResult[]> {
   const results: CampusOperationResult[] = []
 
   for (const [index, user] of targets.entries()) {
+    signal.throwIfAborted()
     resourceBatchProgress.value = {
       current: index + 1,
       total: targets.length,
@@ -1267,6 +1395,7 @@ watch(
 
 onMounted(async () => {
   await loadCurrentOrganization()
+  if (disposed) return
   mounted = true
   await loadUsers()
 })

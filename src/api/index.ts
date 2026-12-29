@@ -1,3 +1,5 @@
+import { getPageData } from './retryRead'
+import { parentTarget } from '../utils/hostOrigin'
 import axios from 'axios'
 import { createPluginUserWriteIdempotencyKey } from '../utils/writeId'
 import type { AxiosError, InternalAxiosRequestConfig } from 'axios'
@@ -146,7 +148,7 @@ function setupInterceptors(instance: ReturnType<typeof axios.create>) {
       } catch (refreshError) {
         removeAllTokens()
         if (isInIframe()) {
-          window.parent.postMessage({ type: 'TOKEN_EXPIRED' }, '*')
+          window.parent.postMessage({ type: 'TOKEN_EXPIRED' }, parentTarget())
         }
         processQueue(
           refreshError instanceof Error
@@ -393,8 +395,8 @@ export function listUsers(params?: Record<string, unknown>) {
   return getPluginUserReadonly<PaginatedResponse<UserItem>>('/users', params)
 }
 
-export function listCampusManagedUsers(params?: Record<string, unknown>) {
-  return campusApi.get<PaginatedResponse<CampusManagedUser>>('/users', { params })
+export function listCampusManagedUsers(params?: Record<string, unknown>, signal?: AbortSignal) {
+  return getPageData<PaginatedResponse<CampusManagedUser>>(campusApi, '/users', { params, signal })
 }
 
 export function getCampusUserLoginAudit(userId: number, organizationId: number | null) {

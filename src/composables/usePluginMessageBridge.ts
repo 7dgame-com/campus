@@ -1,4 +1,5 @@
 import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { bindParentOrigin, isParentMessage, parentTarget } from '../utils/hostOrigin'
 
 // ── Types ───────────────────────────────────────────────────
 
@@ -16,6 +17,8 @@ export type MessageHandler = (payload: unknown, msg: StandardMessage) => void
 export interface UsePluginMessageBridgeOptions {
   /** INIT 消息回调 */
   onInit?: (payload: { token: string; config: Record<string, unknown> }) => void
+  /** 在回执之后同步当前页面。重送回执时不重复执行 onInit。 */
+  onConnected?: () => void
   /** TOKEN_UPDATE 消息回调 */
   onTokenUpdate?: (token: string) => void
   /** DESTROY 消息回调 */
@@ -29,17 +32,14 @@ export interface UsePluginMessageBridgeReturn {
   token: import('vue').Ref<string | null>
   /** 插件配置（来自 INIT payload） */
   config: import('vue').Ref<Record<string, unknown>>
+  /** 主站未及时回应，页面应提供明确的重连入口 */
+  initTimedOut: import('vue').Ref<boolean>
   /** 发送消息到主系统 */
   postMessage: (type: string, payload?: Record<string, unknown>) => void
   /** 发送 RESPONSE 消息，自动附加 requestId */
   postResponse: (payload: Record<string, unknown>, requestId?: string) => void
   /** 注册自定义消息处理器 */
   onMessage: (type: string, handler: MessageHandler) => void
-}
-
-type PluginReadyWindow = Window & typeof globalThis & {
-  __PLUGIN_READY_SENT__?: boolean
-  __EARLY_INIT_PAYLOAD__?: Record<string, unknown> | null
 }
 
 // ── Helpers ─────────────────────────────────────────────────
@@ -49,8 +49,47 @@ function genId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
 }
 
-const READY_RETRY_INTERVAL_MS = 500
-const READY_RETRY_LIMIT = 10
+// Use the same foreground budget as the host. A suspended tab must not
+// spend its retries, and a delayed timer must not trigger a burst of READYs.
+function waitForHost(retry: () => void, timeout: () => void) {
+  const retries = [500, 2000, 5000]
+  const deadline = 15_000
+  let next = 0
+  let elapsed = 0
+  let since = 0
+  let timer: number | undefined
+
+  function cancel() {
+    document.removeEventListener('visibilitychange', sync)
+    window.clearTimeout(timer)
+    timer = undefined
+  }
+
+  function sync() {
+    const now = performance.now()
+    if (timer !== undefined) {
+      window.clearTimeout(timer)
+      timer = undefined
+      elapsed += now - since
+    }
+    if (document.hidden) return
+    if (elapsed >= deadline) {
+      cancel()
+      timeout()
+      return
+    }
+
+    const previous = next
+    while (elapsed >= (retries[next] ?? deadline)) next++
+    since = now
+    timer = window.setTimeout(sync, Math.ceil((retries[next] ?? deadline) - elapsed))
+    if (next !== previous) retry()
+  }
+
+  document.addEventListener('visibilitychange', sync)
+  sync()
+  return cancel
+}
 
 // ── Composable ──────────────────────────────────────────────
 
@@ -72,11 +111,20 @@ export function usePluginMessageBridge(
   const token = ref<string | null>(null)
   const config = ref<Record<string, unknown>>({})
 
+  let readyId: string | undefined
+  const initTimedOut = ref(false)
+  let cancelWait: (() => void) | undefined
+
+  function stopWaiting() {
+    cancelWait?.()
+    cancelWait = undefined
+    initTimedOut.value = false
+  }
+
   const handlers = new Map<string, MessageHandler>()
 
   /** The id of the last received REQUEST, used for RESPONSE pairing. */
   let lastRequestId: string | undefined
-  let readyRetryTimer: ReturnType<typeof window.setTimeout> | null = null
 
   // ── Outgoing ────────────────────────────────────────────
 
@@ -86,7 +134,7 @@ export function usePluginMessageBridge(
     if (payload !== undefined) {
       msg.payload = payload
     }
-    window.parent.postMessage(msg, '*')
+    window.parent.postMessage(msg, parentTarget())
   }
 
   /**
@@ -94,16 +142,13 @@ export function usePluginMessageBridge(
    * If `requestId` is provided it is used directly; otherwise the
    * automatically tracked `lastRequestId` is attached.
    */
-  const postResponse = (
-    payload: Record<string, unknown>,
-    requestId?: string,
-  ) => {
+  const postResponse = (payload: Record<string, unknown>, requestId?: string) => {
     const msg: StandardMessage = { type: 'RESPONSE', id: genId(), payload }
     const rid = requestId ?? lastRequestId
     if (rid !== undefined) {
       msg.requestId = rid
     }
-    window.parent.postMessage(msg, '*')
+    window.parent.postMessage(msg, parentTarget())
   }
 
   // ── Incoming ────────────────────────────────────────────
@@ -115,61 +160,25 @@ export function usePluginMessageBridge(
 
   // ── Built-in handlers ───────────────────────────────────
 
-  function clearReadyRetryTimer() {
-    if (readyRetryTimer === null) return
-    window.clearTimeout(readyRetryTimer)
-    readyRetryTimer = null
-  }
-
-  function sendPluginReady() {
-    const pluginWindow = window as PluginReadyWindow
-    pluginWindow.__PLUGIN_READY_SENT__ = true
-    postMessage('PLUGIN_READY')
-  }
-
-  function schedulePluginReady(attempt = 1) {
-    if (isReady.value || attempt > READY_RETRY_LIMIT) return
-
-    sendPluginReady()
-    clearReadyRetryTimer()
-    readyRetryTimer = window.setTimeout(() => {
-      schedulePluginReady(attempt + 1)
-    }, READY_RETRY_INTERVAL_MS)
-  }
-
-  function clearEarlyInitPayload() {
-    const pluginWindow = window as PluginReadyWindow
-    pluginWindow.__EARLY_INIT_PAYLOAD__ = null
-  }
-
-  function handleInit(payload: Record<string, unknown>) {
-    token.value = (payload.token as string) ?? null
-    config.value = (payload.config as Record<string, unknown>) ?? {}
+  function handleInit(payload: Record<string, unknown>, event: MessageEvent) {
+    bindParentOrigin(event)
+    token.value = String(payload.token).trim()
+    config.value =
+      payload.config && typeof payload.config === 'object' ? (payload.config as Record<string, unknown>) : {}
+    options?.onInit?.({ token: token.value, config: config.value })
     isReady.value = true
-    clearReadyRetryTimer()
-    clearEarlyInitPayload()
-    options?.onInit?.({
-      token: token.value ?? '',
-      config: config.value,
-    })
-  }
-
-  function consumeEarlyInitPayload(): boolean {
-    const pluginWindow = window as PluginReadyWindow
-    const earlyPayload = pluginWindow.__EARLY_INIT_PAYLOAD__
-    if (!earlyPayload || typeof earlyPayload !== 'object') return false
-
-    handleInit(earlyPayload)
-    return true
+    stopWaiting()
   }
 
   function handleTokenUpdate(payload: Record<string, unknown>) {
-    const newToken = (payload.token as string) ?? null
-    token.value = newToken
-    options?.onTokenUpdate?.(newToken ?? '')
+    token.value = String(payload.token).trim()
+    options?.onTokenUpdate?.(token.value)
   }
 
   function handleDestroy() {
+    readyId = undefined
+    stopWaiting()
+    lastRequestId = undefined
     options?.onDestroy?.()
     isReady.value = false
     token.value = null
@@ -180,10 +189,21 @@ export function usePluginMessageBridge(
 
   function handleMessage(event: MessageEvent) {
     try {
-      if (event.source !== window.parent) return
+      if (!isParentMessage(event)) return
 
       const msg = event.data as StandardMessage
       if (!msg || typeof msg.type !== 'string') return
+      if (!isReady.value && msg.type !== 'INIT' && msg.type !== 'DESTROY') return
+      if (msg.type === 'INIT' || msg.type === 'TOKEN_UPDATE') {
+        if (typeof msg.payload?.token !== 'string') return
+        if (!msg.payload.token.trim()) {
+          // An explicit logout revokes the current frame synchronously. Ignore
+          // late messages belonging to a previous iframe handshake.
+          const staleInit = msg.type === 'INIT' && msg.requestId !== undefined && msg.requestId !== readyId
+          if (isReady.value && !staleInit) handleDestroy()
+          return
+        }
+      }
 
       // Track REQUEST id for RESPONSE pairing
       if (msg.type === 'REQUEST') {
@@ -192,9 +212,24 @@ export function usePluginMessageBridge(
 
       // Built-in protocol messages
       switch (msg.type) {
-        case 'INIT':
-          handleInit((msg.payload as Record<string, unknown>) ?? {})
+        case 'INIT': {
+          if (typeof msg.payload?.token !== 'string' || !msg.payload.token.trim()) return
+          // A legacy parent sends no requestId. With a modern parent the
+          // same READY id is used for every attempt in this document.
+          const confirm = msg.requestId !== undefined
+          if (confirm && (!readyId || msg.requestId !== readyId)) return
+          const duplicate = confirm && isReady.value
+          if (!duplicate) handleInit(msg.payload, event)
+          if (confirm) {
+            window.parent.postMessage(
+              { type: 'INIT_ACK', id: genId(), requestId: readyId },
+              parentTarget(),
+            )
+          }
+          options?.onConnected?.()
+          if (duplicate) return
           break
+        }
         case 'TOKEN_UPDATE':
           handleTokenUpdate((msg.payload as Record<string, unknown>) ?? {})
           break
@@ -217,20 +252,30 @@ export function usePluginMessageBridge(
 
   onMounted(() => {
     window.addEventListener('message', handleMessage)
-    const pluginWindow = window as PluginReadyWindow
-    const hasEarlyInitPayload = consumeEarlyInitPayload()
-    if (!pluginWindow.__PLUGIN_READY_SENT__ && !hasEarlyInitPayload) {
-      schedulePluginReady()
+    if (window.parent === window) return
+    readyId = genId()
+    const announce = () => {
+      if (!readyId) return
+      window.parent.postMessage(
+        { type: 'PLUGIN_READY', id: readyId, payload: { initAck: true } },
+        parentTarget(),
+      )
     }
+    cancelWait = waitForHost(announce, () => {
+      initTimedOut.value = true
+    })
+    announce()
   })
 
   onBeforeUnmount(() => {
-    clearReadyRetryTimer()
+    stopWaiting()
     window.removeEventListener('message', handleMessage)
+    if (isReady.value) handleDestroy()
   })
 
   return {
     isReady,
+    initTimedOut,
     token,
     config,
     postMessage,

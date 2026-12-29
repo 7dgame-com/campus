@@ -1,4 +1,15 @@
 export default {
+  pluginSession: {
+    openMenu: '展开侧边栏',
+    closeMenu: '收起侧边栏',
+    connecting: '正在连接工作区…',
+    timeout: '未收到工作区回复，请重新连接。',
+    failed: '暂时无法确认访问权限。',
+    denied: '当前账号没有此页面的访问权限。',
+    retry: '重试',
+    fromHost: '请从工作区打开此工具。',
+    pageFailed: '页面加载失败，请重试。',
+  },
   pluginMeta: {
     name: '校园管理',
     description: '整合当前组织内账号、资源、场景和教学工具入口',
@@ -21,6 +32,7 @@ export default {
     apiDiagnostics: 'API 诊断',
   },
   dashboard: {
+    summaryFailed: '暂时无法读取当前组织的账号统计。',
     eyebrow: '校园场景方案',
     title: '校园管理工具',
     description: '以现有基础插件能力为底座，将组织、用户和插件授权转换为组织内可审阅、可落地的数据管理路径。',

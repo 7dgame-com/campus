@@ -7,7 +7,12 @@ const { listOrganizations, sessionState } = vi.hoisted(() => ({
     isAuthenticated: { value: true },
     loaded: { value: true },
     loading: { value: false },
-    user: { value: null as null | { roles?: string[]; organizations?: Array<{ id: number; title: string; name: string }> } },
+    user: {
+      value: null as null | {
+        roles?: string[]
+        organizations?: Array<{ id: number; title: string; name: string }>
+      },
+    },
   },
 }))
 
@@ -40,6 +45,86 @@ describe('useCurrentOrganization', () => {
     sessionState.loaded.value = true
     sessionState.loading.value = false
     sessionState.user.value = null
+  })
+
+  it('ignores replies from the old group after the host supplies a new organization', async () => {
+    const first = Promise.withResolvers<unknown>()
+    listOrganizations.mockReturnValueOnce(first.promise)
+    const { setHostPluginConfig, useCurrentOrganization } = await loadComposables()
+    setHostPluginConfig({ organizationName: 'first' })
+    const org = useCurrentOrganization()
+    const old = org.loadCurrentOrganization()
+    setHostPluginConfig({
+      organizationId: 22,
+      organizationName: 'second',
+      organizationTitle: '第二校区',
+    })
+    await org.loadCurrentOrganization()
+    first.resolve({ data: [{ id: 11, name: 'first', title: '第一校区' }] })
+    await old
+    expect(org.organization.value?.id).toBe(22)
+    expect(org.organizationTitle.value).toBe('第二校区')
+    expect(org.error.value).toBe('')
+  })
+
+  it('does not start a fallback lookup or release a newer read after a context change', async () => {
+    const first = Promise.withResolvers<unknown>()
+    const second = Promise.withResolvers<unknown>()
+    listOrganizations.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const { setHostPluginConfig, useCurrentOrganization } = await loadComposables()
+    setHostPluginConfig({ organizationName: 'first' })
+    const org = useCurrentOrganization()
+    const other = useCurrentOrganization()
+    const old = org.loadCurrentOrganization()
+    setHostPluginConfig({ organizationName: 'second' })
+    await vi.waitFor(() => expect(listOrganizations).toHaveBeenCalledWith('second'))
+    first.resolve({ data: [] })
+    await old
+    const joined = other.loadCurrentOrganization()
+    expect(org.loading.value).toBe(true)
+    expect(listOrganizations).toHaveBeenCalledTimes(2)
+    second.resolve({ data: [{ id: 22, name: 'second', title: '第二校区' }] })
+    await joined
+    expect(org.organizationId.value).toBe(22)
+    expect(org.loading.value).toBe(false)
+  })
+
+  it('keeps the most recent forced read even when the old one fails', async () => {
+    const first = Promise.withResolvers<unknown>()
+    listOrganizations
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ data: [{ id: 22, name: 'school', title: '新校区' }] })
+    const { setHostPluginConfig, useCurrentOrganization } = await loadComposables()
+    setHostPluginConfig({ organizationName: 'school' })
+    const org = useCurrentOrganization()
+    const old = org.loadCurrentOrganization()
+    await org.loadCurrentOrganization(true)
+    first.reject(new Error('Old request failed'))
+    await old
+    expect(org.organizationTitle.value).toBe('新校区')
+    expect(org.error.value).toBe('')
+  })
+
+  it('does not read the organization directory until the session is verified', async () => {
+    sessionState.isAuthenticated.value = false
+    const { setHostPluginConfig, useCurrentOrganization } = await loadComposables()
+    setHostPluginConfig({ organizationName: 'example' })
+    const org = useCurrentOrganization()
+    await org.loadCurrentOrganization()
+    expect(listOrganizations).not.toHaveBeenCalled()
+    expect(org.organizationId.value).toBeNull()
+  })
+
+  it('settles concurrent callers consistently after a failed directory lookup', async () => {
+    listOrganizations.mockRejectedValueOnce(new Error('Unavailable'))
+    const { setHostPluginConfig, useCurrentOrganization } = await loadComposables()
+    setHostPluginConfig({ organizationName: 'example' })
+    const org = useCurrentOrganization()
+    await Promise.all([org.loadCurrentOrganization(), org.loadCurrentOrganization()])
+    expect(listOrganizations).toHaveBeenCalledOnce()
+    expect(org.loading.value).toBe(false)
+    expect(org.loaded.value).toBe(false)
+    expect(org.error.value).toBe('当前组织加载失败')
   })
 
   it('reloads the current organization when host organization context arrives later', async () => {

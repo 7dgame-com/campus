@@ -1,11 +1,12 @@
 <template>
-  <div class="app-layout">
+  <div class="app-layout" @keydown.esc="sidebarOpen = false">
     <div v-if="sidebarOpen && hasAny()" class="sidebar-overlay" @click="sidebarOpen = false" />
 
-    <aside v-if="hasAny()" class="sidebar" :class="{ open: sidebarOpen }">
+    <aside v-if="hasAny()" id="plugin-navigation" class="sidebar" :class="{ open: sidebarOpen }"
+        :inert="!sidebarOpen" :aria-label="t('pluginMeta.name')">
       <div class="sidebar-header">
         <span class="sidebar-title">{{ $t('pluginMeta.name') }}</span>
-        <button class="sidebar-close" @click="sidebarOpen = false">
+        <button ref="closeButton" class="sidebar-close" :aria-label="t('pluginSession.closeMenu')" @click="sidebarOpen = false">
           <el-icon><Close /></el-icon>
         </button>
       </div>
@@ -31,9 +32,9 @@
       </nav>
     </aside>
 
-    <div class="main-area">
+    <div class="main-area" :inert="sidebarOpen">
       <header class="navbar">
-        <button v-if="hasAny()" class="menu-btn" @click="sidebarOpen = true">
+        <button v-if="hasAny()" ref="menuButton" class="menu-btn" aria-controls="plugin-navigation" :aria-expanded="sidebarOpen" :aria-label="t('pluginSession.openMenu')" @click="sidebarOpen = true">
           <el-icon :size="20"><Fold /></el-icon>
         </button>
         <h1 class="navbar-title">{{ $route.meta.title || $t('pluginMeta.name') }}</h1>
@@ -66,6 +67,11 @@
 </template>
 
 <script setup lang="ts">
+import { ElEmpty, ElIcon, ElResult, ElTag } from 'element-plus'
+import 'element-plus/es/components/empty/style/css'
+import 'element-plus/es/components/icon/style/css'
+import 'element-plus/es/components/result/style/css'
+import 'element-plus/es/components/tag/style/css'
 import { computed, markRaw, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -99,6 +105,12 @@ const {
 } = usePermissions()
 
 const sidebarOpen = ref(false)
+const closeButton = ref<HTMLButtonElement>()
+const menuButton = ref<HTMLButtonElement>()
+watch(sidebarOpen, open => {
+  const target = open ? closeButton : menuButton
+  target.value?.focus({ preventScroll: true })
+}, { flush: 'post' })
 const userInfo = computed(() => user.value)
 const ready = ref(false)
 const roleLabel = computed(() => {
@@ -321,5 +333,17 @@ onMounted(async () => {
   .user-info .el-tag {
     display: none;
   }
+}
+
+.sidebar { max-width: min(88vw, 320px); }
+.navbar-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.main-area, .content { min-width: 0; }
+@media (max-width: 760px) {
+  .content { padding: 16px; }
+  .navbar { padding: 0 16px; gap: 10px; }
+  .user-info { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar { transition: none; }
 }
 </style>

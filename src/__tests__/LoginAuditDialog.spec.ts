@@ -12,7 +12,8 @@ vi.mock('../api', () => ({
   getCampusUserLoginAudit: (...args: unknown[]) => getCampusUserLoginAudit(...args),
 }))
 
-vi.mock('element-plus', () => ({
+vi.mock('element-plus', async (importOriginal) => ({
+  ...await importOriginal<typeof import('element-plus')>(),
   ElMessage: {
     error: (...args: unknown[]) => messageError(...args),
     warning: (...args: unknown[]) => messageWarning(...args),

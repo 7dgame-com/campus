@@ -1,4 +1,15 @@
 export default {
+  pluginSession: {
+    openMenu: 'ツールのメニューを開く',
+    closeMenu: 'ツールのメニューを閉じる',
+    connecting: 'ワークスペースに接続しています…',
+    timeout: 'ワークスペースから応答がありません。再接続してください。',
+    failed: 'アクセス権限を確認できません。',
+    denied: 'このアカウントにはこのページへのアクセス権限がありません。',
+    retry: '再試行',
+    fromHost: 'ワークスペースからこのツールを開いてください。',
+    pageFailed: 'ページを読み込めませんでした。もう一度お試しください。',
+  },
   pluginMeta: {
     name: 'キャンパス管理',
     description: '現在の組織内のアカウント、リソース、シーン、教材ツールを統合する入口',
@@ -21,6 +32,7 @@ export default {
     apiDiagnostics: 'API診断',
   },
   dashboard: {
+    summaryFailed: '現在の組織のアカウント数を取得できませんでした。',
     eyebrow: 'キャンパスシナリオ',
     title: 'キャンパス管理ツール',
     description: '既存の組織、ユーザー、プラグイン権限を組織内データ管理の導線にまとめます。',

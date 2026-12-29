@@ -1,3 +1,4 @@
+import { retryTransientRead } from '../api/retryRead'
 import { computed, readonly, ref } from 'vue'
 import { verifyCurrentToken } from '../api'
 
@@ -16,13 +17,14 @@ export type AuthSessionUser = {
 const user = ref<AuthSessionUser | null>(null)
 const loaded = ref(false)
 const loading = ref(false)
+const failed = ref(false)
+let revision = 0
 let loadingPromise: Promise<void> | null = null
-let sessionVersion = 0
 
 const isAuthenticated = computed(() => loaded.value && user.value !== null)
 
 function extractSessionPayload(
-  responseBody: { data?: Partial<AuthSessionUser> } | Partial<AuthSessionUser>
+  responseBody: { data?: Partial<AuthSessionUser> } | Partial<AuthSessionUser>,
 ): Partial<AuthSessionUser> {
   if ('data' in responseBody && responseBody.data) {
     return responseBody.data
@@ -32,53 +34,69 @@ function extractSessionPayload(
 }
 
 export function useAuthSession() {
-  async function fetchSession(force = false) {
-    if (loaded.value && !force) {
-      return
-    }
+  function resetSession() {
+    ++revision
+    loadingPromise = null
+    loading.value = false
+    loaded.value = false
+    failed.value = false
+    user.value = null
+  }
 
-    if (loadingPromise && !force) {
-      await loadingPromise
-      return
-    }
+  async function verify(request: number) {
+    try {
+      const response = await retryTransientRead(verifyCurrentToken, () => request === revision)
+      if (request !== revision) return
+      const responseBody = response.data as { data?: Partial<AuthSessionUser> } | Partial<AuthSessionUser>
+      const payload = extractSessionPayload(responseBody)
 
-    const version = ++sessionVersion
-    loading.value = true
-    loadingPromise = (async () => {
-      try {
-        const response = await verifyCurrentToken()
-        if (version !== sessionVersion) return
-        const responseBody = response.data as { data?: Partial<AuthSessionUser> } | Partial<AuthSessionUser>
-        const payload = extractSessionPayload(responseBody)
-
-        user.value = {
-          id: payload.id,
-          username: payload.username ?? '',
-          nickname: payload.nickname,
-          roles: Array.isArray(payload?.roles) ? payload.roles : [],
-          organizations: Array.isArray(payload?.organizations) ? payload.organizations : [],
-        }
-        loaded.value = true
-      } catch (error) {
-        if (version !== sessionVersion) return
-        user.value = null
-        loaded.value = false
-        throw error
-      } finally {
-        if (version === sessionVersion) {
-          loading.value = false
-          loadingPromise = null
-        }
+      const code = (response.data as { code?: unknown }).code
+      if ((code !== undefined && code !== 0) || !Number.isSafeInteger(payload.id) || (payload.id ?? 0) < 1) {
+        throw new Error('Invalid verified session')
       }
-    })()
+      user.value = {
+        id: payload.id,
+        username: payload.username ?? '',
+        nickname: payload.nickname,
+        roles: Array.isArray(payload?.roles) ? payload.roles : [],
+        organizations: Array.isArray(payload?.organizations) ? payload.organizations : [],
+      }
+      loaded.value = true
+    } catch (error) {
+      if (request !== revision) return
+      user.value = null
+      loaded.value = false
+      failed.value = true
+      throw error
+    }
+  }
 
-    await loadingPromise
+  async function fetchSession(force = false) {
+    if (!force && loadingPromise) return loadingPromise
+    if (!force && loaded.value) return
+
+    // A previous response or cleanup must never change a newer verification.
+    const request = ++revision
+    loading.value = true
+    failed.value = false
+    const pending = verify(request)
+    loadingPromise = pending
+    try {
+      await pending
+    } finally {
+      if (request === revision) {
+        loading.value = false
+        loadingPromise = null
+      }
+    }
   }
 
   return {
     user: readonly(user),
     loaded: readonly(loaded),
     loading: readonly(loading),
+    failed: readonly(failed),
+    resetSession,
     isAuthenticated,
     fetchSession,
   }

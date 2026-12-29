@@ -16,13 +16,17 @@
       </div>
     </section>
 
-    <section class="metric-grid">
+    <section class="metric-grid" :aria-busy="organizationLoading || countLoading">
       <div v-for="item in metrics" :key="item.label" class="metric-card">
         <span class="metric-label">{{ item.label }}</span>
         <strong>{{ item.value }}</strong>
         <span class="metric-note">{{ item.note }}</span>
       </div>
     </section>
+    <div v-if="summaryFailed" role="alert" class="summary-error">
+      <span>{{ $t('dashboard.summaryFailed') }}</span>
+      <button type="button" @click="retrySummary">{{ $t('pluginSession.retry') }}</button>
+    </div>
 
     <section class="workflow">
       <div class="section-header">
@@ -60,21 +64,33 @@
 </template>
 
 <script setup lang="ts">
+import { ElTag } from 'element-plus'
+import 'element-plus/es/components/tag/style/css'
 import { computed, onMounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
 import { listCampusManagedUsers } from '../api'
 import { useCurrentOrganization } from '../composables/useCurrentOrganization'
 import { useAuthSession } from '../composables/useAuthSession'
 import { usePermissions } from '../composables/usePermissions'
-import { normalizeTotal } from '../utils/apiData'
 
 const { user } = useAuthSession()
 const { primaryRole, can } = usePermissions()
-const { organizationId, organizationTitle, loadCurrentOrganization } = useCurrentOrganization()
+const {
+  organizationId,
+  organizationName,
+  organizationTitle,
+  error: organizationError,
+  loading: organizationLoading,
+  loadCurrentOrganization,
+} = useCurrentOrganization()
 
 const organizationValue = computed(() => organizationTitle.value || '-')
-const userCount = ref('-')
-let mounted = false
+const userCount = ref<number>()
+const countLoading = ref(false)
+const countFailed = ref(false)
+const retryRevision = ref(0)
+const summaryFailed = computed(() => countFailed.value || Boolean(
+  organizationError.value && organizationName.value && !organizationId.value,
+))
 
 const roleHint = computed(() => {
   switch (primaryRole.value) {
@@ -93,7 +109,7 @@ const roleHint = computed(() => {
 
 const metrics = computed(() => [
   ...(can('view-schools') ? [{ label: '当前组织', value: organizationValue.value, note: 'Organization' }] : []),
-  ...(can('view-students') ? [{ label: '账号', value: userCount.value, note: 'User' }] : []),
+  ...(can('view-students') ? [{ label: '账号', value: userCount.value ?? (countLoading.value ? '…' : '—'), note: 'User' }] : []),
   { label: '工具入口', value: '已有插件', note: 'Plugin' },
 ])
 
@@ -131,31 +147,45 @@ const mappings = [
   { platform: 'Plugin', campus: '教学工具', note: '由 system-admin 维护注册、启停和入口' },
 ]
 
-async function loadSummary() {
-  try {
-    await loadCurrentOrganization()
-    if (can('view-students') && organizationId.value) {
-      const { data } = await listCampusManagedUsers({
-        page: 1,
-        pageSize: 1,
-        organization_id: organizationId.value,
-      })
-      userCount.value = String(normalizeTotal(data))
-    }
-  } catch {
-    ElMessage.warning('部分统计暂时不可用')
-  }
+function retrySummary() {
+  if (!summaryFailed.value || countLoading.value || organizationLoading.value) return
+  if (!organizationId.value) void loadCurrentOrganization(true)
+  else retryRevision.value++
 }
 
-watch(organizationId, (id, previousId) => {
-  if (!mounted || !id || id === previousId) return
-  void loadSummary()
-})
+// Subscribe before the first lookup: the host can replace the organization
+// while that lookup or the first page of accounts is still pending.
+watch(
+  [organizationId, () => user.value?.id, () => can('view-students'), retryRevision],
+  async ([id, userId, allowed], _, onCleanup) => {
+    userCount.value = undefined
+    countFailed.value = false
+    countLoading.value = false
+    if (!id || !userId || !allowed) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    countLoading.value = true
+    try {
+      const { data } = await listCampusManagedUsers(
+        { page: 1, pageSize: 1, organization_id: id },
+        controller.signal,
+      )
+      if (controller.signal.aborted) return
+      // A page of size one cannot establish the total by its row count.
+      const total = data?.pagination?.total ?? data?._meta?.totalCount
+      if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0)
+        countFailed.value = true
+      else userCount.value = total
+    } catch {
+      if (!controller.signal.aborted) countFailed.value = true
+    } finally {
+      if (!controller.signal.aborted) countLoading.value = false
+    }
+  },
+  { immediate: true },
+)
 
-onMounted(async () => {
-  await loadSummary()
-  mounted = true
-})
+onMounted(() => { void loadCurrentOrganization() })
 </script>
 
 <style scoped>
@@ -216,7 +246,7 @@ onMounted(async () => {
 
 .metric-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
   gap: var(--spacing-md);
 }
 
@@ -231,6 +261,29 @@ onMounted(async () => {
 
 .metric-card strong {
   font-size: 26px;
+  overflow-wrap: anywhere;
+}
+
+.summary-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  color: var(--text-secondary);
+}
+
+.summary-error button {
+  min-height: 34px;
+  padding: 4px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  background: var(--bg-card);
+  cursor: pointer;
+}
+
+.summary-error button:hover {
+  border-color: var(--primary-color);
 }
 
 .section-header {
@@ -255,7 +308,7 @@ onMounted(async () => {
 
 .workflow-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
   gap: var(--spacing-md);
 }
 

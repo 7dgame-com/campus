@@ -17,6 +17,11 @@
   </div>
 </template>
 
+<script setup lang="ts">
+import { ElResult } from 'element-plus'
+import 'element-plus/es/components/result/style/css'
+</script>
+
 <style scoped>
 .classes-view {
   display: grid;

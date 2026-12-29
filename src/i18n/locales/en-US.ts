@@ -1,4 +1,15 @@
 export default {
+  pluginSession: {
+    openMenu: 'Open tool navigation',
+    closeMenu: 'Close tool navigation',
+    connecting: 'Connecting to the workspace…',
+    timeout: 'The workspace did not respond. Reconnect to continue.',
+    failed: 'Could not verify access. Please try again.',
+    denied: 'Your account does not have access to this page.',
+    retry: 'Retry',
+    fromHost: 'Open this tool from the workspace.',
+    pageFailed: 'Could not load this page. Please try again.',
+  },
   pluginMeta: {
     name: 'Campus Management',
     description: 'Unified entry for organization accounts, resources, scenes, and teaching tools',
@@ -21,6 +32,7 @@ export default {
     apiDiagnostics: 'API Diagnostics',
   },
   dashboard: {
+    summaryFailed: 'The account count for this organization is unavailable.',
     eyebrow: 'Campus Scenario',
     title: 'Campus Management Tool',
     description: 'An organization-scoped data management path built on existing organization, user, and plugin authorization capabilities.',

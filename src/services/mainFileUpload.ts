@@ -1,7 +1,6 @@
-import COS from 'cos-js-sdk-v5'
+import type COS from 'cos-js-sdk-v5'
 import SparkMD5 from 'spark-md5'
 import { mainApi } from '../api'
-import { processModel } from '../utils/modelProcessor'
 
 type ProgressCallback = (progress: number) => void
 
@@ -45,6 +44,7 @@ export interface MainUploadedFile {
 }
 
 export interface EnsureMainFileOptions {
+  signal?: AbortSignal
   directory: string
   onHashProgress?: ProgressCallback
   onUploadProgress?: ProgressCallback
@@ -52,12 +52,15 @@ export interface EnsureMainFileOptions {
 }
 
 export async function ensureMainUploadedFile(file: File, options: EnsureMainFileOptions): Promise<MainUploadedFile> {
-  const handler = await publicHandler()
+  const handler = await publicHandler(options.signal)
+  options.signal?.throwIfAborted()
   const uploadedFile = await ensureStoredFile(file, options.directory, handler, {
+    signal: options.signal,
     onHashProgress: options.onHashProgress,
     onUploadProgress: options.onUploadProgress,
   })
 
+  options.signal?.throwIfAborted()
   const metadata = await resolveResourceMetadata(file, options.directory, handler, options)
   if (metadata.info) uploadedFile.info = metadata.info
   if (metadata.image) uploadedFile.image = metadata.image
@@ -93,13 +96,17 @@ async function resolveResourceMetadata(
     let info: string | undefined
     try {
       options.onMetadataProgress?.('生成模型缩略图')
+      const { processModel } = await import('../utils/modelProcessor')
+      options.signal?.throwIfAborted()
       const processed = await processModel(file)
+      options.signal?.throwIfAborted()
       info = processed.info
       options.onMetadataProgress?.('确认模型缩略图')
-      const image = await ensureStoredFile(processed.image, 'screenshot/polygen', handler)
+      const image = await ensureStoredFile(processed.image, 'screenshot/polygen', handler, { signal: options.signal })
       return { info, image }
-    } catch (error) {
-      console.warn('[campus] model thumbnail generation failed', error)
+    } catch {
+      options.signal?.throwIfAborted()
+      console.warn('[campus] model thumbnail generation failed')
       return { info }
     }
   }
@@ -112,14 +119,17 @@ async function ensureStoredFile(
   directory: string,
   handler: FileHandler,
   progress: {
+    signal?: AbortSignal
     onHashProgress?: ProgressCallback
     onUploadProgress?: ProgressCallback
   } = {},
 ): Promise<MainUploadedFile> {
   const extension = fileExtension(file)
   const md5 = await fileMD5(file, progress.onHashProgress)
+  progress.signal?.throwIfAborted()
   const exists = await fileHas(md5, extension, handler, directory)
 
+  progress.signal?.throwIfAborted()
   if (!exists) {
     await fileUpload(md5, extension, file, progress.onUploadProgress, handler, directory)
   } else {
@@ -176,8 +186,12 @@ function fileMD5(file: File, progress: ProgressCallback = () => {}): Promise<str
   })
 }
 
-async function publicHandler(): Promise<FileHandler> {
-  const { data } = await mainApi.get<TencentCloudConfig>('/tencent-clouds/cloud')
+async function publicHandler(signal?: AbortSignal): Promise<FileHandler> {
+  const [{ default: COS }, { data }] = await Promise.all([
+    import('cos-js-sdk-v5'),
+    mainApi.get<TencentCloudConfig>('/tencent-clouds/cloud', { signal }),
+  ])
+  signal?.throwIfAborted()
   const publicConfig = data.public ?? {}
   const bucket = publicConfig.bucket || STORAGE_BUCKET
   const region = publicConfig.region || 'ap-nanjing'
